@@ -1,0 +1,857 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Slugtera</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0a0a1a;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      font-family: 'Segoe UI', sans-serif;
+      overflow: hidden;
+    }
+    #game-wrapper {
+      position: relative;
+      border: 2px solid #39ff14;
+      box-shadow: 0 0 30px #39ff1466, 0 0 60px #39ff1422;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    canvas {
+      display: block;
+      background: #0d1b2a;
+    }
+    /* ── HUD overlay ── */
+    #hud {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 18px;
+      background: linear-gradient(180deg,rgba(0,0,0,.7) 0%,transparent 100%);
+      pointer-events: none;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 1px;
+    }
+    .hud-item { display: flex; align-items: center; gap: 6px; color: #fff; }
+    #hp-hearts span  { font-size: 20px; }
+    #score-val       { color: #ffd700; font-size: 18px; }
+    #power-badge     {
+      background: #39ff14; color: #000; padding: 2px 10px;
+      border-radius: 20px; font-size: 13px;
+      display: none;
+      animation: pulse 0.6s infinite alternate;
+    }
+    @keyframes pulse { from { opacity:1; } to { opacity:.4; } }
+
+    /* ── Overlay panels ── */
+    .panel {
+      position: absolute; inset: 0;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(5,5,20,.88);
+      color: #fff;
+      text-align: center;
+      gap: 20px;
+    }
+    .panel h1 {
+      font-size: 3rem;
+      text-transform: uppercase;
+      letter-spacing: 4px;
+    }
+    .panel p { font-size: 1.1rem; color: #aaa; }
+    .panel button {
+      margin-top: 8px;
+      padding: 12px 36px;
+      font-size: 1rem;
+      font-weight: 700;
+      border: none;
+      border-radius: 40px;
+      cursor: pointer;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      transition: transform .15s;
+    }
+    .panel button:hover { transform: scale(1.06); }
+    #start-screen h1 { color: #39ff14; }
+    #start-screen button { background: #39ff14; color: #000; }
+    #gameover-screen h1 { color: #ff4444; }
+    #gameover-screen button { background: #ff4444; color: #fff; }
+    #win-screen h1 { color: #ffd700; }
+    #win-screen button { background: #ffd700; color: #000; }
+
+    /* controls hint */
+    #controls {
+      margin-top: 10px;
+      color: #555;
+      font-size: 13px;
+      letter-spacing: .5px;
+    }
+  </style>
+</head>
+<body>
+
+<div id="game-wrapper">
+  <canvas id="c" width="900" height="500"></canvas>
+
+  <!-- HUD -->
+  <div id="hud">
+    <div class="hud-item" id="hp-hearts">❤️❤️❤️</div>
+    <div class="hud-item">SCORE: <span id="score-val">0</span></div>
+    <div id="power-badge">⚡ POWERED UP</div>
+  </div>
+
+  <!-- Start -->
+  <div class="panel" id="start-screen" style="display:flex">
+    <h1>Slugtera</h1>
+    <p>Shoot the Grublins · Survive the Boss · Collect Canisters</p>
+    <div style="background:#111;border-radius:12px;padding:14px 28px;font-size:14px;color:#aaa;line-height:2;text-align:left">
+      <b style="color:#fff">Controls</b><br>
+      🡄 🡆 &nbsp;&nbsp;Move &nbsp;&nbsp;|&nbsp;&nbsp; Space: Jump<br>
+      🖱 Left Click: Shoot (aim with mouse)
+    </div>
+    <button onclick="startGame()">▶ Start Game</button>
+  </div>
+
+  <!-- Game Over -->
+  <div class="panel" id="gameover-screen">
+    <h1>Game Over</h1>
+    <p id="go-score">Score: 0</p>
+    <button onclick="startGame()">↺ Retry</button>
+  </div>
+
+  <!-- Win -->
+  <div class="panel" id="win-screen">
+    <h1>Boss Defeated!</h1>
+    <p id="win-score">Score: 0</p>
+    <p style="color:#39ff14">Area cleared — proceed to the Arena!</p>
+    <button onclick="startGame()">↺ Play Again</button>
+  </div>
+</div>
+
+<div id="controls"></div>
+
+<script>
+// ─────────────────────────────────────────────
+//  SLUGTERA  –  browser port of the Unity game
+// ─────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+
+const W = canvas.width;
+const H = canvas.height;
+const GROUND_Y = H - 60;
+const GRAVITY   = 0.55;
+
+// DOM refs
+const hudHearts  = document.getElementById('hp-hearts');
+const hudScore   = document.getElementById('score-val');
+const powerBadge = document.getElementById('power-badge');
+const goScoreEl  = document.getElementById('go-score');
+const winScoreEl = document.getElementById('win-score');
+
+let gameState = 'idle';  // idle | playing | over | win
+let score = 0;
+let animId;
+
+// ── Input ──────────────────────────────────────
+const keys  = {};
+const mouse = { x: W/2, y: H/2, down: false };
+
+window.addEventListener('keydown', e => keys[e.code] = true);
+window.addEventListener('keyup',   e => keys[e.code] = false);
+canvas.addEventListener('mousemove', e => {
+  const r = canvas.getBoundingClientRect();
+  mouse.x = e.clientX - r.left;
+  mouse.y = e.clientY - r.top;
+});
+canvas.addEventListener('mousedown', () => mouse.down = true);
+canvas.addEventListener('mouseup',   () => mouse.down = false);
+
+// ── Helpers ────────────────────────────────────
+function rectsOverlap(a, b) {
+  return a.x < b.x+b.w && a.x+a.w > b.x &&
+         a.y < b.y+b.h && a.y+a.h > b.y;
+}
+function updateHUD() {
+  let h = '';
+  for (let i = 0; i < player.health; i++) h += '❤️';
+  hudHearts.textContent = h || '💀';
+  hudScore.textContent  = score;
+  powerBadge.style.display = player.powered ? 'block' : 'none';
+}
+
+// ══════════════════════════════════════════════
+//  PLAYER
+// ══════════════════════════════════════════════
+const player = {
+  x: 80, y: GROUND_Y - 50, w: 36, h: 50,
+  vx: 0, vy: 0,
+  speed: 5, jumpForce: 13,
+  health: 3,
+  powered: false, powerTimer: 0,
+  grounded: false,
+  fireRate: 0.3, nextFire: 0,
+  facingRight: true,
+  // draw trail for powered state
+  trail: [],
+
+  reset() {
+    this.x=80; this.y=GROUND_Y-50; this.vx=0; this.vy=0;
+    this.health=3; this.powered=false; this.powerTimer=0;
+    this.grounded=false; this.nextFire=0; this.facingRight=true;
+    this.trail=[];
+  },
+
+  update(dt) {
+    // horizontal
+    this.vx = 0;
+    if (keys['ArrowLeft']  || keys['KeyA']) { this.vx = -this.speed; this.facingRight=false; }
+    if (keys['ArrowRight'] || keys['KeyD']) { this.vx =  this.speed; this.facingRight=true;  }
+
+    // jump
+    if ((keys['Space'] || keys['ArrowUp'] || keys['KeyW']) && this.grounded) {
+      this.vy = -this.jumpForce;
+      this.grounded = false;
+    }
+
+    // gravity
+    this.vy += GRAVITY;
+
+    this.x += this.vx;
+    this.y += this.vy;
+
+    // ground
+    if (this.y + this.h >= GROUND_Y) {
+      this.y = GROUND_Y - this.h;
+      this.vy = 0;
+      this.grounded = true;
+    }
+
+    // walls
+    this.x = Math.max(0, Math.min(W - this.w, this.x));
+
+    // power-up timer
+    if (this.powered) {
+      this.powerTimer -= dt;
+      if (this.powerTimer <= 0) this.powered = false;
+    }
+
+    // shoot
+    this.nextFire -= dt;
+    if (mouse.down && this.nextFire <= 0) {
+      this.nextFire = this.fireRate;
+      const cx = this.x + this.w/2;
+      const cy = this.y + this.h/3;
+      const dx = mouse.x - cx;
+      const dy = mouse.y - cy;
+      const len = Math.sqrt(dx*dx+dy*dy)||1;
+      slugs.push(new Slug(cx, cy, dx/len, dy/len, this.powered));
+    }
+
+    // trail
+    if (this.powered) {
+      this.trail.push({x: this.x+this.w/2, y: this.y+this.h/2, life:8});
+    }
+    this.trail = this.trail.filter(t => { t.life--; return t.life>0; });
+  },
+
+  takeDamage(dmg) {
+    this.health -= dmg;
+    updateHUD();
+    if (this.health <= 0) triggerGameOver();
+  },
+
+  powerUp() {
+    this.powered = true;
+    this.powerTimer = 8;
+    updateHUD();
+  },
+
+  draw() {
+    // trail
+    for (const t of this.trail) {
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, t.life*.8, 0, Math.PI*2);
+      ctx.fillStyle = `rgba(57,255,20,${t.life/8*.5})`;
+      ctx.fill();
+    }
+
+    const cx = this.x;
+    const cy = this.y;
+
+    ctx.save();
+    if (!this.facingRight) {
+      ctx.scale(-1,1);
+      ctx.translate(-W,0);
+    }
+    const px = this.facingRight ? cx : W - cx - this.w;
+
+    // body
+    const bodyGrad = ctx.createLinearGradient(px, cy, px+this.w, cy+this.h);
+    bodyGrad.addColorStop(0, this.powered ? '#aaff44' : '#44aaff');
+    bodyGrad.addColorStop(1, this.powered ? '#228800' : '#0055cc');
+    ctx.fillStyle = bodyGrad;
+    ctx.beginPath();
+    ctx.roundRect(px, cy+14, this.w, this.h-14, 6);
+    ctx.fill();
+
+    // helmet
+    ctx.fillStyle = this.powered ? '#ddff00' : '#99ccff';
+    ctx.beginPath();
+    ctx.ellipse(px+this.w/2, cy+14, this.w/2, 16, 0, Math.PI, 0);
+    ctx.fill();
+
+    // visor
+    ctx.fillStyle = 'rgba(0,200,255,0.6)';
+    ctx.beginPath();
+    ctx.ellipse(px+this.w/2, cy+14, this.w/2-6, 10, 0, Math.PI, 0);
+    ctx.fill();
+
+    // legs
+    ctx.fillStyle = this.powered ? '#446600' : '#003399';
+    ctx.fillRect(px+4, cy+this.h-5, 10, 10);
+    ctx.fillRect(px+this.w-14, cy+this.h-5, 10, 10);
+
+    // gun
+    ctx.fillStyle = '#888';
+    ctx.fillRect(px+this.w-4, cy+20, 16, 6);
+
+    ctx.restore();
+  }
+};
+
+// ══════════════════════════════════════════════
+//  SLUG PROJECTILE
+// ══════════════════════════════════════════════
+class Slug {
+  constructor(x, y, dx, dy, powered) {
+    this.x = x; this.y = y;
+    this.dx = dx; this.dy = dy;
+    this.powered = powered;
+    this.speed = powered ? 20 : 12;
+    this.w = powered ? 16 : 10;
+    this.h = powered ? 7  : 5;
+    this.life = 3; // seconds
+    this.angle = Math.atan2(dy, dx);
+    this.dead = false;
+  }
+  update(dt) {
+    this.x += this.dx * this.speed;
+    this.y += this.dy * this.speed;
+    this.life -= dt;
+    if (this.life <= 0 || this.x<0||this.x>W||this.y<0||this.y>H) this.dead=true;
+  }
+  getBounds() { return {x:this.x-this.w/2, y:this.y-this.h/2, w:this.w, h:this.h}; }
+  draw() {
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.rotate(this.angle);
+    const g = ctx.createLinearGradient(-this.w/2,0,this.w/2,0);
+    if (this.powered) {
+      g.addColorStop(0,'#ffff00');
+      g.addColorStop(1,'#ff8800');
+    } else {
+      g.addColorStop(0,'#00ffff');
+      g.addColorStop(1,'#0088ff');
+    }
+    ctx.fillStyle = g;
+    ctx.shadowColor = this.powered ? '#ffff00' : '#00ffff';
+    ctx.shadowBlur  = 10;
+    ctx.beginPath();
+    ctx.ellipse(0,0,this.w/2,this.h/2,0,0,Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// ══════════════════════════════════════════════
+//  ENEMY GRUBLIN
+// ══════════════════════════════════════════════
+class Grublin {
+  constructor(x) {
+    this.x = x; this.y = GROUND_Y - 42;
+    this.w = 34; this.h = 42;
+    this.speed = 1.4;
+    this.health = 2;
+    this.scoreValue = 10;
+    this.dead = false;
+    this.hitFlash = 0;
+  }
+  update() {
+    // walk toward player
+    const dir = player.x + player.w/2 < this.x + this.w/2 ? -1 : 1;
+    this.x += dir * this.speed;
+    if (this.hitFlash > 0) this.hitFlash--;
+
+    // damage player on touch
+    if (rectsOverlap(this, player)) {
+      player.takeDamage(1);
+      this.dead = true; // despawn after hitting
+    }
+  }
+  takeDamage(dmg) {
+    this.health -= dmg;
+    this.hitFlash = 6;
+    if (this.health <= 0) {
+      addScore(this.scoreValue);
+      this.dead = true;
+      spawnParticles(this.x+this.w/2, this.y+this.h/2, '#ff6600', 12);
+    }
+  }
+  draw() {
+    const cx = this.x;
+    const cy = this.y;
+    if (this.hitFlash > 0 && this.hitFlash % 2 === 0) {
+      ctx.globalAlpha = 0.4;
+    }
+    // body
+    ctx.fillStyle = '#5a2';
+    ctx.beginPath();
+    ctx.roundRect(cx, cy+12, this.w, this.h-12, 5);
+    ctx.fill();
+    // head
+    ctx.fillStyle = '#7c4';
+    ctx.beginPath();
+    ctx.arc(cx+this.w/2, cy+12, 14, 0, Math.PI*2);
+    ctx.fill();
+    // eyes
+    ctx.fillStyle = '#ff0';
+    ctx.beginPath(); ctx.arc(cx+this.w/2-5, cy+10, 3, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx+this.w/2+5, cy+10, 3, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#000';
+    ctx.beginPath(); ctx.arc(cx+this.w/2-5, cy+10, 1.5, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx+this.w/2+5, cy+10, 1.5, 0, Math.PI*2); ctx.fill();
+    // HP bar
+    ctx.fillStyle = '#300';
+    ctx.fillRect(cx, cy-8, this.w, 5);
+    ctx.fillStyle = '#0f0';
+    ctx.fillRect(cx, cy-8, this.w*(this.health/2), 5);
+
+    ctx.globalAlpha = 1;
+  }
+}
+
+// ══════════════════════════════════════════════
+//  BOSS
+// ══════════════════════════════════════════════
+class Boss {
+  constructor() {
+    this.w = 80; this.h = 90;
+    this.x = W - this.w - 20;
+    this.y = GROUND_Y - this.h;
+    this.maxHealth = 20;
+    this.health = 20;
+    this.speed = 1.2;
+    this.chargeSpeed = 8;
+    this.chargeInterval = 4;
+    this.chargeTimer = 2;
+    this.charging = false;
+    this.chargeStopTimer = 0;
+    this.vx = 0;
+    this.dead = false;
+    this.hitFlash = 0;
+    this.phase2 = false; // berserker mode at half HP
+  }
+  update(dt) {
+    if (this.health <= this.maxHealth/2) this.phase2 = true;
+
+    this.chargeTimer -= dt;
+    if (this.chargeStopTimer > 0) { this.chargeStopTimer -= dt; }
+
+    if (!this.charging) {
+      // walk slowly toward player
+      const spd = this.phase2 ? this.speed*1.6 : this.speed;
+      const dir = player.x < this.x ? -1 : 1;
+      this.x += dir * spd;
+      // trigger charge
+      if (this.chargeTimer <= 0) {
+        this.charging = true;
+        const dx = (player.x+player.w/2) - (this.x+this.w/2);
+        const dy = 0;
+        const len = Math.abs(dx)||1;
+        this.vx = (dx/len) * this.chargeSpeed * (this.phase2 ? 1.4 : 1);
+        this.chargeStopTimer = 0.55;
+        this.chargeTimer = this.phase2 ? 2.5 : this.chargeInterval;
+      }
+    } else {
+      this.x += this.vx;
+      if (this.chargeStopTimer <= 0) {
+        this.charging = false;
+        this.vx = 0;
+      }
+    }
+
+    // clamp
+    this.x = Math.max(0, Math.min(W-this.w, this.x));
+    this.y = GROUND_Y - this.h;
+
+    // damage player
+    if (rectsOverlap(this, player)) {
+      player.takeDamage(1);
+    }
+
+    if (this.hitFlash > 0) this.hitFlash--;
+  }
+  takeDamage(dmg) {
+    this.health -= dmg;
+    this.hitFlash = 6;
+    if (this.health <= 0) {
+      addScore(200);
+      this.dead = true;
+      spawnParticles(this.x+this.w/2, this.y+this.h/2, '#ff4400', 30);
+      triggerWin();
+    }
+  }
+  draw() {
+    const cx = this.x;
+    const cy = this.y;
+    if (this.hitFlash > 0 && this.hitFlash%2===0) ctx.globalAlpha=0.3;
+
+    const col1 = this.phase2 ? '#cc2200' : '#883300';
+    const col2 = this.phase2 ? '#ff6622' : '#bb5522';
+
+    // legs
+    ctx.fillStyle = '#551100';
+    ctx.fillRect(cx+10, cy+this.h-14, 18, 16);
+    ctx.fillRect(cx+this.w-28, cy+this.h-14, 18, 16);
+
+    // body
+    const bg = ctx.createLinearGradient(cx,cy,cx+this.w,cy+this.h);
+    bg.addColorStop(0, col2); bg.addColorStop(1, col1);
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.roundRect(cx, cy+22, this.w, this.h-22, 8);
+    ctx.fill();
+
+    // head
+    ctx.fillStyle = col2;
+    ctx.beginPath();
+    ctx.arc(cx+this.w/2, cy+22, 28, 0, Math.PI*2);
+    ctx.fill();
+
+    // horns
+    ctx.fillStyle = '#220000';
+    ctx.beginPath();
+    ctx.moveTo(cx+14,cy+4); ctx.lineTo(cx+8,cy-18); ctx.lineTo(cx+22,cy+4); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(cx+this.w-14,cy+4); ctx.lineTo(cx+this.w-8,cy-18); ctx.lineTo(cx+this.w-22,cy+4); ctx.closePath(); ctx.fill();
+
+    // eyes
+    ctx.fillStyle = this.phase2 ? '#ff0000':'#ff8800';
+    ctx.shadowColor = this.phase2 ? '#ff0000':'#ff8800';
+    ctx.shadowBlur = this.phase2 ? 14 : 6;
+    ctx.beginPath(); ctx.arc(cx+this.w/2-10, cy+18, 5, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx+this.w/2+10, cy+18, 5, 0, Math.PI*2); ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // HP bar (wide)
+    ctx.fillStyle = '#200';
+    ctx.fillRect(cx, cy-18, this.w, 8);
+    const frac = Math.max(0,this.health/this.maxHealth);
+    const hcol = this.phase2 ? '#ff2200' : '#ff6600';
+    ctx.fillStyle = hcol;
+    ctx.fillRect(cx, cy-18, this.w*frac, 8);
+    ctx.fillStyle='#fff'; ctx.font='bold 10px sans-serif'; ctx.textAlign='center';
+    ctx.fillText('BOSS', cx+this.w/2, cy-22);
+
+    ctx.globalAlpha = 1;
+  }
+}
+
+// ══════════════════════════════════════════════
+//  SLUG CANISTER
+// ══════════════════════════════════════════════
+class Canister {
+  constructor(x) {
+    this.x = x; this.y = GROUND_Y - 28;
+    this.w = 22; this.h = 28;
+    this.dead = false;
+    this.bob = 0;
+  }
+  update() {
+    this.bob += 0.08;
+    if (rectsOverlap(this, player)) {
+      player.powerUp();
+      this.dead = true;
+      spawnParticles(this.x+this.w/2, this.y+this.h/2, '#39ff14', 16);
+    }
+  }
+  draw() {
+    const cy = this.y + Math.sin(this.bob)*4;
+    // glow
+    ctx.shadowColor = '#39ff14';
+    ctx.shadowBlur  = 14;
+    // body
+    const cg = ctx.createLinearGradient(this.x,cy,this.x+this.w,cy+this.h);
+    cg.addColorStop(0,'#88ff44'); cg.addColorStop(1,'#22aa00');
+    ctx.fillStyle = cg;
+    ctx.beginPath();
+    ctx.roundRect(this.x, cy+6, this.w, this.h-6, 5);
+    ctx.fill();
+    // top cap
+    ctx.fillStyle='#aaff66';
+    ctx.fillRect(this.x+4,cy,this.w-8,8);
+    // label
+    ctx.fillStyle='#fff';
+    ctx.font='bold 8px sans-serif'; ctx.textAlign='center';
+    ctx.fillText('⚡',this.x+this.w/2, cy+this.h-4);
+    ctx.shadowBlur=0;
+  }
+}
+
+// ══════════════════════════════════════════════
+//  PARTICLES
+// ══════════════════════════════════════════════
+let particles = [];
+function spawnParticles(x, y, color, count) {
+  for (let i=0;i<count;i++) {
+    const a = Math.random()*Math.PI*2;
+    const s = Math.random()*4+1;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-2,life:1,color});
+  }
+}
+
+// ══════════════════════════════════════════════
+//  GAME STATE
+// ══════════════════════════════════════════════
+let slugs=[], grublins=[], canisters=[], boss=null;
+let bossSpawned=false;
+let grublinTimer=0, grublinInterval=3;
+let canisterTimer=0;
+let wave=0;
+
+function addScore(s) {
+  score += s;
+  updateHUD();
+}
+
+// Background stars
+const stars = Array.from({length:80}, ()=>({
+  x:Math.random()*W, y:Math.random()*(GROUND_Y-10),
+  r:Math.random()*1.5+.4, speed:Math.random()*.3+.1
+}));
+
+// ─── Scrolling BG platforms ────────────────────
+const platforms = [
+  {x:150, y:GROUND_Y-100, w:120, h:12},
+  {x:380, y:GROUND_Y-150, w:100, h:12},
+  {x:620, y:GROUND_Y-90,  w:130, h:12},
+  {x:820, y:GROUND_Y-130, w:80,  h:12},
+];
+
+function spawnGrublin() {
+  // spawn from right edge mostly
+  grublins.push(new Grublin(W + 20));
+}
+
+function maybeSpawnCanister() {
+  if (Math.random() < 0.3) {
+    const x = Math.random()*(W-80)+40;
+    canisters.push(new Canister(x));
+  }
+}
+
+function triggerGameOver() {
+  gameState='over';
+  goScoreEl.textContent='Score: '+score;
+  document.getElementById('gameover-screen').style.display='flex';
+}
+
+function triggerWin() {
+  gameState='win';
+  winScoreEl.textContent='Score: '+score;
+  document.getElementById('win-screen').style.display='flex';
+}
+
+let lastTime=0;
+function gameLoop(ts) {
+  const dt = Math.min((ts - lastTime)/1000, 0.05);
+  lastTime=ts;
+
+  if (gameState!=='playing') { animId=requestAnimationFrame(gameLoop); return; }
+
+  update(dt);
+  render();
+
+  animId=requestAnimationFrame(gameLoop);
+}
+
+function update(dt) {
+  player.update(dt);
+
+  // Star parallax
+  for (const s of stars) s.x -= s.speed;
+
+  // Grublin spawn
+  if (!bossSpawned) {
+    grublinTimer -= dt;
+    if (grublinTimer <= 0) {
+      wave++;
+      const count = Math.min(1+Math.floor(wave/2), 4);
+      for (let i=0;i<count;i++) spawnGrublin();
+      grublinTimer = Math.max(1.5, grublinInterval - wave*0.1);
+    }
+    // Canister spawn every 15s
+    canisterTimer -= dt;
+    if (canisterTimer <= 0) {
+      maybeSpawnCanister();
+      canisterTimer = 15;
+    }
+    // Spawn boss at wave 8
+    if (wave >= 8 && !bossSpawned) {
+      boss = new Boss();
+      bossSpawned = true;
+    }
+  }
+
+  // Update entities
+  grublins.forEach(g=>g.update());
+  grublins = grublins.filter(g=>!g.dead);
+
+  canisters.forEach(c=>c.update());
+  canisters = canisters.filter(c=>!c.dead);
+
+  if (boss && !boss.dead) boss.update(dt);
+
+  slugs.forEach(s=>s.update(dt));
+
+  // Slug collision with grublins
+  for (const slug of slugs) {
+    if (slug.dead) continue;
+    for (const g of grublins) {
+      if (rectsOverlap(slug.getBounds(), g)) {
+        g.takeDamage(slug.powered ? 2 : 1);
+        slug.dead=true;
+        break;
+      }
+    }
+    // Slug vs boss
+    if (boss && !boss.dead && rectsOverlap(slug.getBounds(), boss)) {
+      boss.takeDamage(slug.powered ? 2 : 1);
+      slug.dead=true;
+    }
+  }
+  slugs = slugs.filter(s=>!s.dead);
+
+  // Platform collision (player)
+  player.grounded = false;
+  if (player.y + player.h >= GROUND_Y) {
+    player.y = GROUND_Y - player.h;
+    player.vy = 0;
+    player.grounded = true;
+  }
+  for (const p of platforms) {
+    if (player.vy >= 0 &&
+        player.x + player.w > p.x && player.x < p.x+p.w &&
+        player.y + player.h >= p.y && player.y + player.h <= p.y + p.h + 8) {
+      player.y = p.y - player.h;
+      player.vy = 0;
+      player.grounded = true;
+    }
+  }
+
+  // Particles
+  for (const p of particles) {
+    p.x+=p.vx; p.y+=p.vy; p.vy+=0.1; p.life-=0.025;
+  }
+  particles=particles.filter(p=>p.life>0);
+}
+
+function render() {
+  // ── Background ──
+  const bgGrad = ctx.createLinearGradient(0,0,0,GROUND_Y);
+  bgGrad.addColorStop(0,'#050918');
+  bgGrad.addColorStop(1,'#0d1b2a');
+  ctx.fillStyle=bgGrad;
+  ctx.fillRect(0,0,W,H);
+
+  // Stars
+  for (const s of stars) {
+    if (s.x < 0) s.x = W;
+    ctx.fillStyle='rgba(255,255,255,0.7)';
+    ctx.beginPath(); ctx.arc(s.x,s.y,s.r,0,Math.PI*2); ctx.fill();
+  }
+
+  // Platforms
+  for (const p of platforms) {
+    const pg = ctx.createLinearGradient(p.x,p.y,p.x,p.y+p.h);
+    pg.addColorStop(0,'#334466'); pg.addColorStop(1,'#1a2233');
+    ctx.fillStyle=pg;
+    ctx.beginPath(); ctx.roundRect(p.x,p.y,p.w,p.h,3); ctx.fill();
+    ctx.fillStyle='rgba(100,160,255,0.15)';
+    ctx.fillRect(p.x,p.y,p.w,3);
+  }
+
+  // Ground
+  const gg = ctx.createLinearGradient(0,GROUND_Y,0,H);
+  gg.addColorStop(0,'#1a3a1a'); gg.addColorStop(1,'#0a1a0a');
+  ctx.fillStyle=gg;
+  ctx.fillRect(0,GROUND_Y,W,H-GROUND_Y);
+  // glowing edge
+  ctx.fillStyle='#39ff1488';
+  ctx.fillRect(0,GROUND_Y,W,2);
+
+  // Grid lines on ground
+  ctx.strokeStyle='rgba(57,255,20,0.06)';
+  ctx.lineWidth=1;
+  for (let gx=0;gx<W;gx+=40) {
+    ctx.beginPath(); ctx.moveTo(gx,GROUND_Y); ctx.lineTo(gx,H); ctx.stroke();
+  }
+
+  // Entities
+  canisters.forEach(c=>c.draw());
+  grublins.forEach(g=>g.draw());
+  if (boss && !boss.dead) boss.draw();
+  slugs.forEach(s=>s.draw());
+  player.draw();
+
+  // Particles
+  for (const p of particles) {
+    ctx.globalAlpha=p.life;
+    ctx.fillStyle=p.color;
+    ctx.beginPath(); ctx.arc(p.x,p.y,3,0,Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha=1;
+
+  // Wave indicator (before boss)
+  if (!bossSpawned) {
+    ctx.fillStyle='rgba(255,255,255,0.2)';
+    ctx.font='13px sans-serif'; ctx.textAlign='left';
+    ctx.fillText(`Wave ${wave}  ·  Boss at wave 8`, 14, H-10);
+  }
+}
+
+function startGame() {
+  // hide panels
+  document.getElementById('start-screen').style.display='none';
+  document.getElementById('gameover-screen').style.display='none';
+  document.getElementById('win-screen').style.display='none';
+
+  // reset state
+  score=0; slugs=[]; grublins=[]; canisters=[]; particles=[];
+  boss=null; bossSpawned=false;
+  grublinTimer=2; canisterTimer=12; wave=0;
+  player.reset();
+  updateHUD();
+  gameState='playing';
+  lastTime=performance.now();
+
+  if (!animId) animId=requestAnimationFrame(gameLoop);
+}
+
+// Kick off the loop so start screen renders background
+animId=requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
